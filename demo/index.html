@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="用论文地形图探索高效 Transformer 的研究脉络。">
+  <title>PaperMaper · 论文地形图</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="papers.js" defer></script>
+  <script src="terrain.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>PaperMaper</div>
+      <nav aria-label="主导航">
+        <button type="button" data-view="map" aria-current="page">地图浏览</button>
+        <button type="button" data-view="ideas">选题检查</button>
+      </nav>
+      <span class="topbar-topic">高效 Transformer</span>
+    </div>
+  </header>
+
+  <main class="page">
+    <section id="map-view" aria-labelledby="map-title">
+      <header class="page-heading">
+        <div>
+          <h1 id="map-title">论文地形图</h1>
+          <p>定位一篇论文，顺着证据看它从哪里来、把问题推进了多少。</p>
+        </div>
+        <form id="paper-search" class="paper-search" role="search">
+          <label class="sr-only" for="paper-query">输入论文标题、DOI 或 arXiv 链接</label>
+          <div class="search-input">
+            <span class="search-icon" aria-hidden="true"></span>
+            <input id="paper-query" type="search" placeholder="输入论文标题、DOI 或 arXiv 链接" autocomplete="off">
+            <button type="submit">定位</button>
+          </div>
+          <div id="paper-results" class="search-results" hidden></div>
+          <p id="search-status" class="sr-only" role="status"></p>
+        </form>
+      </header>
+
+      <div class="workspace">
+        <aside class="panel explorer" aria-labelledby="areas-title">
+          <header class="panel-header">
+            <h2 id="areas-title">研究方向</h2>
+            <p>高效 Transformer</p>
+          </header>
+          <div id="area-filters" class="filters"></div>
+          <div class="explorer-note">
+            <h3>如何读图</h3>
+            <p>不同山脊代表研究方向。节点的海拔表示样本内的相对前沿程度，点选可查看依据。</p>
+          </div>
+        </aside>
+
+        <section class="panel terrain" aria-labelledby="terrain-title">
+          <header class="terrain-header">
+            <div>
+              <h2 id="terrain-title">高效 Transformer</h2>
+              <p id="terrain-count"></p>
+            </div>
+            <div class="view-switch" aria-label="显示方式">
+              <button type="button" data-layout="plot" aria-pressed="true">沙盘</button>
+              <button type="button" data-layout="list" aria-pressed="false">列表</button>
+            </div>
+          </header>
+          <div id="plot-view">
+            <div class="axis-title">相对海拔</div>
+            <div class="plot-scroll" tabindex="0" aria-label="论文地形图绘图区">
+              <div class="plot-grid">
+                <div class="y-axis" aria-hidden="true"><span>前沿候选</span><span>已有改进</span><span>基础工作</span></div>
+                <div id="plot">
+                  <canvas id="terrain-mesh" aria-hidden="true" hidden></canvas>
+                  <canvas id="contours" aria-hidden="true"></canvas>
+                  <div id="paper-points"></div>
+                  <div id="orbit-ui" hidden>
+                    <div class="orbit-toolbar">
+                      <button type="button" data-orbit="auto" aria-pressed="false">自动环视</button>
+                      <button type="button" data-orbit="reset">复位</button>
+                    </div>
+                    <span class="orbit-hint">拖动旋转 · 滚轮缩放</span>
+                    <div class="orbit-zoom" aria-label="缩放">
+                      <button type="button" data-orbit="closer" aria-label="放大">+</button>
+                      <button type="button" data-orbit="farther" aria-label="缩小">−</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="axis-areas" class="axis-areas"></div>
+              </div>
+            </div>
+            <p id="terrain-fallback" class="scope-note" hidden>当前使用二维视图，也可切换论文列表。</p>
+          </div>
+          <ul id="list-view" class="paper-list" hidden></ul>
+          <footer class="terrain-footer">
+            <span><i class="legend-point" aria-hidden="true"></i>样本论文</span>
+            <span><i class="legend-line" aria-hidden="true"></i>发表后的改进或延伸</span>
+          </footer>
+        </section>
+
+        <aside id="paper-inspector" class="panel inspector" aria-labelledby="inspector-title" tabindex="-1">
+          <header class="panel-header"><h2 id="inspector-title">论文详情</h2></header>
+          <article id="paper-detail" aria-live="polite"></article>
+        </aside>
+      </div>
+      <p class="scope-note">人工标注样本 · 2017–2024 年的 9 篇论文 · 海拔仅用于当前样本内的定位</p>
+    </section>
+
+    <section id="ideas-view" aria-labelledby="ideas-title" hidden>
+      <header class="page-heading">
+        <div>
+          <h1 id="ideas-title">检查选题</h1>
+          <p>描述你要解决的问题和拟用方法，看看样本中已有工作覆盖了哪部分。</p>
+        </div>
+      </header>
+      <div class="idea-grid">
+        <form id="idea-form" class="panel idea-form">
+          <h2>你的想法</h2>
+          <label for="idea-query">研究问题与方法</label>
+          <textarea id="idea-query" rows="5" required placeholder="例如：在 GPU 上用分块减少访存，同时保持精确注意力。"></textarea>
+          <label for="idea-condition">适用条件 <span>可选</span></label>
+          <input id="idea-condition" placeholder="例如：在 H100 上训练长序列模型">
+          <div class="idea-actions">
+            <button id="idea-example" class="subtle-button" type="button">试用示例</button>
+            <button class="primary-button" type="submit">检查相似工作</button>
+          </div>
+        </form>
+        <section class="panel idea-results" aria-labelledby="idea-results-title">
+          <h2 id="idea-results-title">相似工作</h2>
+          <p class="coverage">检索范围为 2017–2024 年的 9 篇样本论文，使用手工标注的术语匹配。</p>
+          <div id="idea-output" role="status"><p class="empty-state">输入一个想法后，这里会列出相关论文和匹配依据。</p></div>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
