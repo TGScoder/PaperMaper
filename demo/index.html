@@ -3,11 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="用论文地形图探索高效 Transformer 的研究脉络。">
+  <meta name="description" content="导入论文或搜索研究方向，在三维沙盘中查阅论文位置、研究关系与证据。">
   <title>PaperMaper · 论文地形图</title>
   <link rel="stylesheet" href="styles.css">
   <script src="papers.js" defer></script>
   <script src="terrain.js" defer></script>
+  <script src="research.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -16,9 +17,9 @@
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>PaperMaper</div>
       <nav aria-label="主导航">
         <button type="button" data-view="map" aria-current="page">地图浏览</button>
+        <button type="button" data-view="discover">发现论文</button>
         <button type="button" data-view="ideas">选题检查</button>
       </nav>
-      <span class="topbar-topic">高效 Transformer</span>
     </div>
   </header>
 
@@ -27,7 +28,6 @@
       <header class="page-heading">
         <div>
           <h1 id="map-title">论文地形图</h1>
-          <p>定位一篇论文，顺着证据看它从哪里来、把问题推进了多少。</p>
         </div>
         <form id="paper-search" class="paper-search" role="search">
           <label class="sr-only" for="paper-query">输入论文标题、DOI 或 arXiv 链接</label>
@@ -45,13 +45,8 @@
         <aside class="panel explorer" aria-labelledby="areas-title">
           <header class="panel-header">
             <h2 id="areas-title">研究方向</h2>
-            <p>高效 Transformer</p>
           </header>
           <div id="area-filters" class="filters"></div>
-          <div class="explorer-note">
-            <h3>如何读图</h3>
-            <p>不同山脊代表研究方向。节点的海拔表示样本内的相对前沿程度，点选可查看依据。</p>
-          </div>
         </aside>
 
         <section class="panel terrain" aria-labelledby="terrain-title">
@@ -92,9 +87,11 @@
             <p id="terrain-fallback" class="scope-note" hidden>当前使用二维视图，也可切换论文列表。</p>
           </div>
           <ul id="list-view" class="paper-list" hidden></ul>
-          <footer class="terrain-footer">
-            <span><i class="legend-point" aria-hidden="true"></i>样本论文</span>
-            <span><i class="legend-line" aria-hidden="true"></i>发表后的改进或延伸</span>
+          <footer id="terrain-legend" class="terrain-footer" aria-label="地图图例">
+            <span><i class="legend-point" aria-hidden="true"></i>已分档</span>
+            <span><i class="legend-point pending" aria-hidden="true"></i>待评估</span>
+            <span><i class="legend-line" aria-hidden="true"></i>已标注承接</span>
+            <span><i class="legend-line candidate" aria-hidden="true"></i>引用或相近候选</span>
           </footer>
         </section>
 
@@ -103,7 +100,43 @@
           <article id="paper-detail" aria-live="polite"></article>
         </aside>
       </div>
-      <p class="scope-note">人工标注样本 · 2017–2024 年的 9 篇论文 · 海拔仅用于当前样本内的定位</p>
+      <p id="map-scope" class="scope-note">人工标注样本 · 2017–2024 年的 9 篇论文 · 海拔仅用于当前样本内的定位</p>
+    </section>
+
+    <section id="discover-view" aria-labelledby="discover-title" hidden>
+      <header class="page-heading">
+        <div>
+          <h1 id="discover-title">发现论文</h1>
+          <p>从研究方向或单篇论文构建研究图谱。</p>
+        </div>
+        <button type="button" id="restore-sample" class="subtle-button">恢复示范地图</button>
+      </header>
+      <p id="discovery-help" class="discovery-message" hidden></p>
+      <div class="discover-grid">
+        <form id="direction-form" class="panel idea-form">
+          <h2>从研究方向构建</h2>
+          <label for="direction-query">研究方向</label>
+          <input id="direction-query" required maxlength="280" placeholder="例如：KV cache quantization">
+          <p class="form-note">按关键词、主题及种子论文的引用扩展结果。</p>
+          <div class="idea-actions">
+            <button class="subtle-button" id="direction-example" type="button">填入示例</button>
+            <button class="primary-button" type="submit">搜索并构建</button>
+          </div>
+        </form>
+        <form id="import-form" class="panel idea-form">
+          <h2>从一篇论文扩展</h2>
+          <label for="import-query">论文题名、DOI 或 arXiv 链接</label>
+          <input id="import-query" maxlength="280" placeholder="例如：https://arxiv.org/abs/2205.14135">
+          <label for="import-file">或导入 PDF <span>最多 8 MB</span></label>
+          <input id="import-file" type="file" accept=".pdf,application/pdf">
+          <p class="form-note">PDF 在本机提取题名或标识，文献服务接收用于检索的文本。</p>
+          <div class="idea-actions">
+            <button class="subtle-button" id="import-example" type="button">填入示例</button>
+            <button class="primary-button" type="submit">导入并扩展</button>
+          </div>
+        </form>
+      </div>
+      <div id="discovery-output" class="discovery-message" role="status" hidden></div>
     </section>
 
     <section id="ideas-view" aria-labelledby="ideas-title" hidden>
@@ -127,7 +160,7 @@
         </form>
         <section class="panel idea-results" aria-labelledby="idea-results-title">
           <h2 id="idea-results-title">相似工作</h2>
-          <p class="coverage">检索范围为 2017–2024 年的 9 篇样本论文，使用手工标注的术语匹配。</p>
+          <p id="idea-coverage" class="coverage">在当前沙盘的论文中查找相似工作。</p>
           <div id="idea-output" role="status"><p class="empty-state">输入一个想法后，这里会列出相关论文和匹配依据。</p></div>
         </section>
       </div>
