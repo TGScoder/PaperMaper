@@ -1,6 +1,6 @@
 const terrainHalfWidth = 3.15;
 const terrainHalfDepth = 2.05;
-const terrainTarget = [0, 0.36, 0];
+const terrainTarget = [0, 0.42, 0];
 const terrainLens = 0.41;
 const orbitDefaults = { angle: -0.50, tilt: 0.72, zoom: 1 };
 
@@ -16,38 +16,62 @@ function crossProduct(a, b) {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
-function terrainElevation(x, z) {
+function latticeNoise(x, z) {
+  let hash = Math.imul(x + 713, 374761393) + Math.imul(z + 971, 668265263);
+  hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
+  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967295;
+}
+
+function groundNoise(x, z) {
+  const i = Math.floor(x);
+  const j = Math.floor(z);
+  const dx = x - i;
+  const dz = z - j;
+  const a = dx * dx * (3 - 2 * dx);
+  const b = dz * dz * (3 - 2 * dz);
+  const low = latticeNoise(i, j) * (1 - a) + latticeNoise(i + 1, j) * a;
+  const high = latticeNoise(i, j + 1) * (1 - a) + latticeNoise(i + 1, j + 1) * a;
+  return low * (1 - b) + high * b;
+}
+
+function terrainElevation(x, z, areas = 3) {
   const u = (x / terrainHalfWidth + 1) / 2;
   const v = (z / terrainHalfDepth + 1) / 2;
-  const peaks = [
-    [0.16, 0.23, 1.24, 0.109, 0.27],
-    [0.53, 0.19, 1.62, 0.108, 0.33],
-    [0.85, 0.24, 1.33, 0.102, 0.28],
-  ];
-  let height = 0;
-  for (const [centerX, centerZ, altitude, width, depth] of peaks) {
-    const meander = 0.020 * Math.sin(8 * v + centerX * 16);
-    const dx = (u - centerX - meander) / width;
-    const dz = (v - centerZ) / (v < centerZ ? 0.20 : depth);
-    height += altitude * Math.exp(-(dx * dx + dz * dz));
+  const folded = groundNoise(x * 1.22 + z * 0.48, z * 1.13);
+  const stone = groundNoise(x * 3.35 - z * 0.7, z * 3.1);
+  const gravel = groundNoise(x * 9.1, z * 10.3);
+  let range = 0;
+  for (let index = 0; index < areas; index += 1) {
+    const center = (index + 0.5) / areas;
+    const summit = index === 1 ? 0.19 : 0.24;
+    const bend = (0.027 * Math.sin(v * 10 + index * 3.2) + (folded - 0.5) * 0.020) / Math.sqrt(areas);
+    const dx = (u - center - bend) * areas;
+    const dz = (v - summit) / (v < summit ? 0.25 : 0.43);
+    const crest = Math.exp(-Math.abs(dx) * 4.8 - dz * dz * 1.42);
+    const foothills = Math.exp(-(dx * dx * 6.4 + dz * dz * 1.36));
+    const spurX = dx + (index % 2 ? 0.27 : -0.25) * (0.45 + v);
+    const spurZ = (v - 0.44) / 0.25;
+    const spur = Math.exp(-Math.abs(spurX) * 7.5 - spurZ * spurZ);
+    range += crest * (index === 1 ? 1.36 : 1.23) + foothills * 0.44 + spur * 0.41;
   }
-  const texture = Math.sin(x * 7 + z * 5) * 0.030 + Math.sin(x * 13 - z * 8) * 0.015;
+  const erosion = Math.abs(0.5 - groundNoise(x * 4.6 + z * 1.5, z * 1.8));
+  const detail = (folded - 0.5) * 0.42 + (stone - 0.5) * 0.23 + (gravel - 0.5) * 0.10 - erosion * 0.16;
   const edge = limit(Math.min(u, 1 - u, v, 1 - v) * 14, 0, 1);
   const relief = edge * edge * (3 - 2 * edge);
-  return 0.10 + relief * (height + texture);
+  return 0.10 + relief * Math.max(0.016, range * (0.92 + detail) + (folded - 0.43) * 0.10);
 }
 
-function terrainLocation(u, v, lift = 0) {
+function terrainLocation(u, v, lift = 0, areas = 3) {
   const x = (2 * u - 1) * terrainHalfWidth;
   const z = (2 * v - 1) * terrainHalfDepth;
-  return [x, terrainElevation(x, z) + lift, z];
+  return [x, terrainElevation(x, z, areas) + lift, z];
 }
 
-function buildTerrainGeometry() {
+function buildTerrainGeometry(areas = 3) {
   const vertices = [];
   const indices = [];
-  const divisionsX = 94;
-  const divisionsZ = 66;
+  const divisionsX = 134;
+  const divisionsZ = 94;
 
   function vertex(position, normal, material) {
     const index = vertices.length / 7;
@@ -57,11 +81,11 @@ function buildTerrainGeometry() {
 
   for (let j = 0; j <= divisionsZ; j += 1) {
     for (let i = 0; i <= divisionsX; i += 1) {
-      const position = terrainLocation(i / divisionsX, j / divisionsZ);
+      const position = terrainLocation(i / divisionsX, j / divisionsZ, 0, areas);
       const [x, , z] = position;
       const step = 0.018;
-      const dx = terrainElevation(x - step, z) - terrainElevation(x + step, z);
-      const dz = terrainElevation(x, z - step) - terrainElevation(x, z + step);
+      const dx = terrainElevation(x - step, z, areas) - terrainElevation(x + step, z, areas);
+      const dz = terrainElevation(x, z - step, areas) - terrainElevation(x, z + step, areas);
       const normal = unitVector([dx, 2 * step, dz]);
       const index = vertex(position, normal, 0);
       if (i < divisionsX && j < divisionsZ) {
@@ -133,14 +157,15 @@ const terrainVertexShader = `
 const terrainFragmentShader = `
   precision mediump float;
   uniform float uArea;
+  uniform float uAreaCount;
   varying vec3 vPosition;
   varying vec3 vNormal;
   varying float vMaterial;
 
   void main() {
-    vec3 light = normalize(vec3(-0.62, 0.79, 0.48));
+    vec3 light = normalize(vec3(-0.68, 0.75, 0.38));
     vec3 normal = normalize(vNormal);
-    float shade = 0.53 + 0.51 * max(dot(normal, light), 0.0);
+    float shade = 0.40 + 0.69 * max(dot(normal, light), 0.0);
     float x = vPosition.x;
     float y = vPosition.y;
     float z = vPosition.z;
@@ -148,36 +173,43 @@ const terrainFragmentShader = `
     if (vMaterial > 1.5) {
       vec2 feather = vec2(smoothstep(3.0, 5.0, abs(x)), smoothstep(1.9, 3.8, abs(z)));
       float shadow = (1.0 - feather.x) * (1.0 - feather.y);
-      gl_FragColor = vec4(0.008, 0.022, 0.022, shadow * 0.77);
+      gl_FragColor = vec4(0.025, 0.033, 0.044, shadow * 0.72);
       return;
     }
 
-    float west = 1.0 - smoothstep(-1.24, -0.88, x);
-    float east = smoothstep(0.85, 1.24, x);
-    vec3 middleColor = vec3(0.28, 0.58, 0.48);
-    vec3 westColor = vec3(0.50, 0.63, 0.39);
-    vec3 eastColor = vec3(0.30, 0.53, 0.63);
-    vec3 color = mix(mix(middleColor, westColor, west), eastColor, east);
+    float zone = clamp(floor((x / 6.30 + 0.5) * uAreaCount), 0.0, uAreaCount - 1.0);
+    float fine = sin(x * 79.0 + z * 66.0) * sin(z * 77.0 - x * 52.0);
+    float mottled = sin(x * 9.3 + z * 7.1) * sin(z * 11.7 - x * 4.8);
+    vec3 color;
 
     if (vMaterial > 0.5) {
-      float layer = smoothstep(0.24, 0.66, fract((y + 0.40) * 22.0));
-      float rim = smoothstep(0.015, 0.105, y);
-      color = mix(vec3(0.075, 0.155, 0.144), color * 0.61, rim * 0.71 + layer * 0.17);
+      float layer = smoothstep(0.28, 0.72, fract((y + 0.40 + mottled * 0.015) * 24.0));
+      float rim = smoothstep(-0.08, 0.095, y);
+      color = mix(vec3(0.15, 0.16, 0.18), vec3(0.30, 0.31, 0.34), rim * 0.75 + layer * 0.10);
+      color += vec3(fine * 0.006);
     } else {
-      float elevation = clamp(y / 1.60, 0.0, 1.0);
-      color = mix(color * 0.63, color * 1.16, smoothstep(0.03, 0.82, elevation));
-      vec3 crest = mix(vec3(0.72, 0.82, 0.57), vec3(0.64, 0.79, 0.81), east);
-      color = mix(color, crest, smoothstep(0.47, 0.99, elevation));
-      float grain = sin(x * 53.0 + z * 61.0) * sin(z * 47.0 - x * 38.0);
-      color += grain * 0.020;
-      float stripe = abs(fract(y * 11.0 + 0.5) - 0.5);
-      float contour = (1.0 - smoothstep(0.015, 0.109, stripe)) * smoothstep(0.12, 0.27, y);
-      color = mix(color, color * 0.56, contour * 0.55);
+      float elevation = clamp(y / 1.78, 0.0, 1.0);
+      float slope = 1.0 - normal.y;
+      vec3 grass = mix(vec3(0.23, 0.29, 0.28), vec3(0.37, 0.41, 0.39), smoothstep(0.15, 0.48, elevation));
+      grass += zone < 0.5 ? vec3(0.025, 0.012, -0.016) : (zone < 1.5 ? vec3(-0.014, 0.014, 0.005) : vec3(-0.006, 0.010, 0.038));
+      vec3 stone = mix(vec3(0.34, 0.35, 0.37), vec3(0.59, 0.62, 0.65), elevation);
+      float rocky = smoothstep(0.21, 0.67, slope + elevation * 0.38 + mottled * 0.10);
+      color = mix(grass, stone, rocky);
+      float snow = smoothstep(0.69, 0.97, elevation + 0.08 * mottled) * smoothstep(0.32, 0.82, normal.y);
+      color = mix(color, vec3(0.76, 0.80, 0.84), snow * 0.78);
+      float streamX = -0.79 + sin(z * 1.08) * 0.37 + sin(z * 2.72) * 0.09;
+      float river = (1.0 - smoothstep(0.033, 0.105, abs(x - streamX)))
+        * (1.0 - smoothstep(0.17, 0.43, y)) * (1.0 - smoothstep(1.81, 2.03, abs(z)));
+      color = mix(color, vec3(0.17, 0.31, 0.36), river * 0.76);
+      color += vec3(fine * 0.012 + mottled * 0.017);
+      float stripe = abs(fract(y * 9.0 + 0.5) - 0.5);
+      float contour = (1.0 - smoothstep(0.012, 0.088, stripe)) * smoothstep(0.19, 0.45, y);
+      color = mix(color, color * 0.52, contour * 0.12);
+      shade *= 0.84 + 0.16 * smoothstep(0.16, 0.58, y);
     }
 
     if (uArea >= 0.0) {
-      float zone = x < -1.05 ? 0.0 : (x < 1.05 ? 1.0 : 2.0);
-      if (abs(zone - uArea) > 0.5) color = mix(color, vec3(0.19, 0.28, 0.26), 0.64);
+      if (abs(zone - uArea) > 0.5) color = mix(color, vec3(0.16, 0.20, 0.24), 0.66);
     }
     gl_FragColor = vec4(color * shade, 1.0);
   }
@@ -214,7 +246,8 @@ function createTerrainSandbox(stage, canvas, requestDraw) {
     return null;
   }
 
-  const geometry = buildTerrainGeometry();
+  let areaCount = 3;
+  let geometry = buildTerrainGeometry(areaCount);
   gl.useProgram(program);
 
   const vertexBuffer = gl.createBuffer();
@@ -235,7 +268,7 @@ function createTerrainSandbox(stage, canvas, requestDraw) {
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
   const uniforms = Object.fromEntries(
-    ["Eye", "Forward", "Right", "Up", "Lens", "Area"].map((name) => [name, gl.getUniformLocation(program, "u" + name)]),
+    ["Eye", "Forward", "Right", "Up", "Lens", "Area", "AreaCount"].map((name) => [name, gl.getUniformLocation(program, "u" + name)]),
   );
   const view = { ...orbitDefaults };
   const autoButton = stage.querySelector("[data-orbit='auto']");
@@ -247,7 +280,7 @@ function createTerrainSandbox(stage, canvas, requestDraw) {
 
   function cameraFor(width, height) {
     const aspect = width / height;
-    const distance = Math.max(8.7, 9.85 / aspect) * view.zoom;
+    const distance = Math.max(8.3, 9.35 / aspect) * view.zoom;
     const horizontal = Math.cos(view.tilt) * distance;
     const offset = [Math.sin(view.angle) * horizontal, Math.sin(view.tilt) * distance, Math.cos(view.angle) * horizontal];
     const eye = terrainTarget.map((coordinate, index) => coordinate + offset[index]);
@@ -272,6 +305,7 @@ function createTerrainSandbox(stage, canvas, requestDraw) {
     for (const name of ["Eye", "Forward", "Right", "Up"]) gl.uniform3fv(uniforms[name], camera[name.toLowerCase()]);
     gl.uniform2f(uniforms.Lens, 1 / (terrainLens * camera.aspect), 1 / terrainLens);
     gl.uniform1f(uniforms.Area, area);
+    gl.uniform1f(uniforms.AreaCount, areaCount);
     gl.depthMask(false);
     gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, geometry.groundStart * 2);
     gl.depthMask(true);
@@ -379,5 +413,15 @@ function createTerrainSandbox(stage, canvas, requestDraw) {
     stage.dispatchEvent(new Event("terrainunavailable"));
   });
 
-  return { draw, project, location: terrainLocation };
+  function setAreas(count) {
+    if (count === areaCount) return;
+    areaCount = count;
+    geometry = buildTerrainGeometry(areaCount);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, geometry.vertices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geometry.indices, gl.STATIC_DRAW);
+  }
+
+  return { draw, project, setAreas, location: (u, v, lift) => terrainLocation(u, v, lift, areaCount) };
 }

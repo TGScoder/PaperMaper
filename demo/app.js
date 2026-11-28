@@ -11,6 +11,7 @@ const ideaInput = byId("idea-query");
 const ideaCondition = byId("idea-condition");
 const detail = byId("paper-detail");
 
+let research = SAMPLE_RESEARCH;
 let selectedPaper = paperById.get("flash");
 let selectedArea = "all";
 let sandpit = null;
@@ -31,15 +32,18 @@ function action(text, className, onClick) {
 
 function sourceFor(paper, label) {
   const link = element("a", label, "source-link");
-  link.href = "https://arxiv.org/abs/" + paper.arxiv;
+  const source = paper.url || "https://arxiv.org/abs/" + paper.arxiv;
+  try {
+    const url = new URL(source);
+    if (url.protocol === "https:" || url.protocol === "http:") link.href = url.href;
+  } catch { /* Leave malformed metadata without a link. */ }
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   return link;
 }
 
 function showView(name) {
-  byId("map-view").hidden = name !== "map";
-  byId("ideas-view").hidden = name !== "ideas";
+  for (const view of ["map", "discover", "ideas"]) byId(view + "-view").hidden = name !== view;
   for (const button of document.querySelectorAll("[data-view]")) {
     if (button.dataset.view === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -48,7 +52,58 @@ function showView(name) {
 }
 
 function visiblePapers() {
-  return selectedArea === "all" ? PAPERS : PAPERS.filter((paper) => paper.area === selectedArea);
+  return selectedArea === "all" ? research.papers : research.papers.filter((paper) => paper.area === selectedArea);
+}
+
+function loadResearch(dataset, focusId) {
+  const reviews = readReviews();
+  const curatedById = new Map();
+  const papers = dataset.papers.map((paper) => {
+    const known = PAPERS.find((item) => (paper.arxiv && paper.arxiv === item.arxiv)
+      || normalize(paper.title) === normalize(item.title));
+    if (known) curatedById.set(known.id, paper.id);
+    const tagged = paper.tags || Object.keys(CONCEPTS).filter((tag) => CONCEPTS[tag].pattern.test(paper.title + " " + paper.summary));
+    const enriched = known && !paper.position && paper.assessment?.state !== "本地复核" ? {
+      ...paper, name: known.name, altitude: known.altitude, basis: known.basis, limitation: known.limitation,
+      assessment: { state: "示范标注", scope: "高效 Transformer 示例语料，2017–2024 年" },
+    } : paper;
+    const review = reviews[paper.id];
+    const valid = Number.isInteger(review?.altitude) && review.altitude in ALTITUDES
+      && review.scope && review.basis && review.evidence;
+    return { ...(valid ? reviewedPaper(enriched, review) : enriched), tags: tagged, signature: paper.signature || [] };
+  });
+  const edges = new Map(dataset.edges.map((edge) => [edge.from + "/" + edge.to, edge]));
+  if (dataset.source !== "人工标注样本" && dataset.source !== "本地标注样本") {
+    for (const edge of sampleEdges) {
+      const from = curatedById.get(edge.from);
+      const to = curatedById.get(edge.to);
+      if (from && to && edge.kind === "method") edges.set(from + "/" + to, { ...edge, from, to });
+    }
+  }
+  const useExistingPositions = dataset.mode === "sample" && papers.every((paper) => paper.assessment?.state !== "本地复核");
+  research = {
+    ...dataset, edges: [...edges.values()],
+    papers: useExistingPositions ? papers : placeResearchPapers(dataset.areas, papers),
+  };
+  paperById.clear();
+  areaById.clear();
+  research.papers.forEach((paper) => paperById.set(paper.id, paper));
+  research.areas.forEach((area) => areaById.set(area.id, area));
+  selectedArea = "all";
+  selectedPaper = paperById.get(focusId) || research.papers.find((paper) => paper.isSeed) || paperById.get("flash") || research.papers[0];
+  byId("terrain-title").textContent = research.title;
+  byId("axis-areas").style.gridTemplateColumns = "repeat(" + research.areas.length + ", minmax(0, 1fr))";
+  const status = [research.source, research.retrieved && "检索日期 " + research.retrieved,
+    "纳入 " + research.papers.length + " 篇", ...(research.warnings || [])].filter(Boolean).join(" · ");
+  byId("map-scope").textContent = status + " · 海拔以当前证据与比较范围为准。";
+  byId("idea-coverage").textContent = "当前地图覆盖 " + research.papers.length + " 篇论文，使用术语及文本匹配。";
+  byId("idea-output").replaceChildren(element("p", "输入一个想法后，这里会列出相关论文和匹配依据。", "empty-state"));
+  queryInput.value = "";
+  searchResults.hidden = true;
+  if (sandpit) sandpit.setAreas(research.areas.length);
+  initAreas();
+  renderPaperViews();
+  updateSelection();
 }
 
 function selectPaper(paper, revealDetails = false) {
@@ -73,16 +128,17 @@ function selectArea(area) {
 }
 
 function initAreas() {
-  const areas = [{ id: "all", label: "全部方向" }, ...AREAS];
+  byId("area-filters").replaceChildren();
+  const areas = [{ id: "all", label: "全部方向" }, ...research.areas];
   for (const area of areas) {
-    const count = PAPERS.filter((paper) => area.id === "all" || paper.area === area.id).length;
+    const count = research.papers.filter((paper) => area.id === "all" || paper.area === area.id).length;
     const filter = action("", "area-filter", () => selectArea(area.id));
     filter.dataset.area = area.id;
     if (area.color) filter.style.setProperty("--area-color", area.color);
     filter.append(element("i", "", "filter-dot"), element("span", area.label), element("span", String(count), "area-count"));
     byId("area-filters").append(filter);
   }
-  byId("axis-areas").replaceChildren(...AREAS.map((area) => {
+  byId("axis-areas").replaceChildren(...research.areas.map((area) => {
     const label = element("span", area.label);
     label.style.setProperty("--area-color", area.color);
     return label;
@@ -91,7 +147,7 @@ function initAreas() {
 
 function renderPaperViews() {
   const papers = visiblePapers();
-  byId("terrain-count").textContent = papers.length + " 篇论文 · 示范语料";
+  byId("terrain-count").textContent = papers.length + " 篇论文";
   const points = [];
   const rows = [];
 
@@ -102,11 +158,12 @@ function renderPaperViews() {
     point.style.left = x * 100 + "%";
     point.style.top = y * 100 + "%";
     point.style.setProperty("--area-color", area.color);
-    point.classList.toggle("align-left", !sandpit && x > 0.70);
+    point.classList.toggle("align-left", x > 0.5);
+    point.classList.toggle("pending", !isAssessed(paper));
+    point.classList.toggle("seed", Boolean(paper.isSeed));
     point.dataset.paperId = paper.id;
-    point.title = paper.name;
-    point.setAttribute("aria-label", paper.name + "，" + area.label + "，" + ALTITUDES[paper.altitude]);
-    point.append(element("span", "", "point-core"), element("span", paper.name, "point-label"));
+    point.setAttribute("aria-label", paper.name + "，" + area.label + "，" + assessLabel(paper));
+    point.append(element("span", "", "point-core"), element("span", paperCaption(paper, 24), "point-label"));
     points.push(point);
 
     const row = element("li");
@@ -114,7 +171,7 @@ function renderPaperViews() {
     openPaper.dataset.paperId = paper.id;
     openPaper.append(
       element("strong", paper.name),
-      element("span", area.label + " · " + ALTITUDES[paper.altitude] + " · " + paper.year),
+      element("span", area.label + " · " + assessLabel(paper) + " · " + paper.year),
     );
     row.append(openPaper);
     rows.push(row);
@@ -123,9 +180,14 @@ function renderPaperViews() {
   byId("list-view").replaceChildren(...rows);
 }
 
-function detailSection(title, ...content) {
-  const section = element("section", "", "detail-section");
-  section.append(element("h4", title), ...content);
+function detailSection(title, content, { hint = "", expanded = false } = {}) {
+  const section = element("details", "", "detail-section");
+  const heading = element("summary", title);
+  if (hint) heading.append(element("span", hint, "detail-hint"));
+  const body = element("div", "", "detail-content");
+  body.append(...content);
+  section.open = expanded;
+  section.append(heading, body);
   return section;
 }
 
@@ -139,26 +201,49 @@ function renderDetail() {
   const paper = selectedPaper;
   const relations = [];
   const area = areaById.get(paper.area);
-  if (paper.prior) {
-    relations.push(relationship("前作", paperById.get(paper.prior.id), paper.prior.text));
-  }
-  for (const next of PAPERS.filter((item) => item.prior?.id === paper.id)) {
-    relations.push(relationship("后续", next, next.prior.text));
-  }
-  if (!relations.length && paper.area === "cache") {
-    const other = paperById.get(paper.id === "paged" ? "kivi" : "paged");
-    relations.push(relationship("同题相关", other, "同样降低 KV 缓存开销，采用另一种方法。"));
+  for (const edge of research.edges.filter((edge) => edge.from === paper.id || edge.to === paper.id)) {
+    const outgoing = edge.from === paper.id;
+    const other = paperById.get(outgoing ? edge.to : edge.from);
+    const direction = ["related", "comparison"].includes(edge.kind) ? RELATION_NAMES[edge.kind]
+      : edge.kind === "method" ? (edge.verified === false ? "承接候选" : outgoing ? "前作" : "后续")
+      : outgoing ? "引用" : "被这篇论文引用";
+    const group = element("div");
+    group.append(relationship(direction, other, edge.text));
+    if (edge.url) {
+      const link = sourceFor({ url: edge.url }, "查看关系依据");
+      link.classList.add("edge-evidence");
+      group.append(link);
+    }
+    relations.push(group);
   }
 
+  const assessment = paper.assessment;
+  const evidence = [
+    element("p", assessment?.state || "示范标注", "status"),
+    element("p", paper.basis),
+  ];
+  if (assessment?.scope) evidence.push(element("p", "比较范围 · " + assessment.scope));
+  if (assessment?.evidence) evidence.push(element("p", "证据 · " + assessment.evidence, "evidence-text"));
+  evidence.push(reviewBox(paper, (review, persisted) => {
+    const next = research.papers.map((item) => item.id === paper.id ? reviewedPaper(item, review) : item);
+    loadResearch({ ...research, papers: next }, paper.id);
+    const message = element("p", persisted ? "本地复核已保存。" : "本次浏览已应用复核。", "status");
+    message.setAttribute("role", "status");
+    detail.append(message);
+  }));
+
   detail.replaceChildren(
-    element("p", area.label + " · " + ALTITUDES[paper.altitude], "detail-label"),
+    element("p", area.label + " · " + assessLabel(paper), "detail-label"),
     element("h3", paper.name, "detail-name"),
-    element("p", paper.title, "detail-title"),
-    element("p", paper.author + " · " + paper.year, "detail-meta"),
+    ...(paper.name === paper.title ? [] : [element("p", paper.title, "detail-title")]),
+    element("p", [paper.author, paper.year, paper.isSeed && "导入论文"].filter(Boolean).join(" · "), "detail-meta"),
+    ...(paper.reasons?.length ? [element("p", paper.reasons.join(" · "), "detail-meta")] : []),
     element("p", paper.summary, "detail-summary"),
-    detailSection("海拔依据", element("p", paper.basis)),
-    detailSection("遗留问题", element("p", paper.limitation.status, "status"), element("p", paper.limitation.text)),
-    detailSection("研究脉络", ...relations),
+    detailSection("海拔依据", evidence, { expanded: true }),
+    detailSection("遗留问题", [element("p", paper.limitation.text)], { hint: paper.limitation.status }),
+    detailSection("研究关系", relations.length ? relations : [element("p", "当前图谱中还没有可展示的关系。")], {
+      hint: relations.length + " 条",
+    }),
     sourceFor(paper, "阅读论文摘要与原文"),
   );
 }
@@ -175,11 +260,10 @@ function updateSelection() {
 }
 
 function drawContours(width, height) {
-  const peaks = [
-    { center: [0.13, 0.35], spread: [0.23, 0.58], phase: 1, color: "#688f631f" },
-    { center: [0.52, 0.32], spread: [0.23, 0.60], phase: 2.6, color: "#28736030" },
-    { center: [0.87, 0.34], spread: [0.21, 0.56], phase: 3.8, color: "#4b789334" },
-  ];
+  const peaks = research.areas.map((area, index, areas) => ({
+    center: [(index + 0.5) / areas.length, 0.34], spread: [0.60 / areas.length, 0.58],
+    phase: index * 1.3 + 1, color: area.color + "34",
+  }));
 
   for (const peak of peaks) {
     const [cx, cy] = peak.center;
@@ -210,13 +294,18 @@ function drawContours(width, height) {
 }
 
 function drawGuides(width, height) {
-  context.strokeStyle = "#5075624d";
+  context.strokeStyle = "#8ea3b644";
   context.lineWidth = 1;
   context.setLineDash([4, 5]);
-  for (const division of [1 / 3, 2 / 3]) {
+  for (let index = 1; index < research.areas.length; index += 1) {
+    const division = index / research.areas.length;
     context.beginPath();
     context.moveTo(width * division, 0);
     context.lineTo(width * division, height);
+    context.stroke();
+  }
+  for (const division of [1 / 3, 2 / 3]) {
+    context.beginPath();
     context.moveTo(0, height * division);
     context.lineTo(width, height * division);
     context.stroke();
@@ -225,18 +314,20 @@ function drawGuides(width, height) {
 }
 
 function visibleRelations() {
-  const papers = visiblePapers();
-  return papers.flatMap((paper) => {
-    const prior = papers.find((candidate) => candidate.id === paper.prior?.id);
-    return prior && (paper === selectedPaper || prior === selectedPaper) ? [[prior, paper]] : [];
-  });
+  const visible = new Set(visiblePapers().map((paper) => paper.id));
+  const rank = (edge) => edge.kind === "method" && edge.verified !== false ? 0 : edge.kind === "citation" ? 1 : 2;
+  return research.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to)
+    && (edge.from === selectedPaper.id || edge.to === selectedPaper.id))
+    .sort((left, right) => rank(left) - rank(right))
+    .slice(0, 3)
+    .map((edge) => [paperById.get(edge.to), paperById.get(edge.from), edge.verified === false ? "candidate" : edge.kind]);
 }
 
 function drawRelations(width, height) {
-  context.lineWidth = 1.8;
-  context.strokeStyle = "#1d5e4fc4";
-  context.setLineDash([4, 4]);
-  for (const [prior, paper] of visibleRelations()) {
+  context.lineWidth = 1.25;
+  for (const [prior, paper, kind] of visibleRelations()) {
+    context.strokeStyle = kind === "method" ? "#c2d7f4b5" : "#b4a68cb0";
+    context.setLineDash(kind === "method" ? [4, 4] : [2, 6]);
     const [x1, y1] = [prior.position[0] * width, prior.position[1] * height];
     const [x2, y2] = [paper.position[0] * width, paper.position[1] * height];
     context.beginPath();
@@ -247,63 +338,21 @@ function drawRelations(width, height) {
   context.setLineDash([]);
 }
 
-function overlaps(left, right) {
-  return left.x < right.x + right.w && left.x + left.w > right.x
-    && left.y < right.y + right.h && left.y + left.h > right.y;
-}
-
-function positionSandboxLabels(items, width, height) {
-  const ordered = items.filter(({ visible }) => visible).sort((left, right) =>
-    Number(right.paper === selectedPaper) - Number(left.paper === selectedPaper) || left.depth - right.depth,
-  );
-  const occupied = [
-    { x: width - 141, y: 8, w: 136, h: 41 },
-    { x: 4, y: height - 48, w: 146, h: 42 },
-    { x: width - 88, y: height - 49, w: 85, h: 46 },
-  ];
-
-  for (const item of ordered) {
-    const { x, y, w, h, label, point } = item;
-    const gap = 12;
-    const candidates = [
-      { x: x + gap, y: y - h / 2, w, h },
-      { x: x - gap - w, y: y - h / 2, w, h },
-      { x: x - w / 2, y: y - gap - h, w, h },
-      { x: x - w / 2, y: y + gap, w, h },
-    ];
-    const room = candidates.find((box) => (
-      box.x >= 5 && box.y >= 5 && box.x + box.w <= width - 5 && box.y + box.h <= height - 5
-      && !occupied.some((obstacle) => overlaps(box, obstacle))
-      && !ordered.some((other) => other !== item && overlaps(box, { x: other.x - 9, y: other.y - 9, w: 18, h: 18 }))
-    ));
-    const preferred = room || candidates[x > width / 2 ? 1 : 0];
-    label.style.left = preferred.x - x + 14 + "px";
-    label.style.top = preferred.y - y + 14 + "px";
-    point.classList.toggle("compact-label", !room && item.paper !== selectedPaper);
-    if (room) occupied.push({ x: room.x - 2, y: room.y - 2, w: room.w + 4, h: room.h + 4 });
-  }
-}
-
 function drawSandboxOverlay(width, height) {
-  const items = Array.from(byId("paper-points").children, (point) => {
+  for (const point of byId("paper-points").children) {
     const paper = paperById.get(point.dataset.paperId);
     const { x, y, depth } = sandpit.project(sandpit.location(...paper.position, 0.17));
-    const label = point.lastElementChild;
-    const visible = x >= 8 && x <= width - 8 && y >= 8 && y <= height - 8;
-    return { point, paper, label, x, y, depth, visible, w: label.offsetWidth || paper.name.length * 8 + 14, h: label.offsetHeight || 23 };
-  });
-  for (const { point, paper, x, y, depth, visible } of items) {
-    point.hidden = !visible;
+    point.hidden = x < 8 || x > width - 8 || y < 8 || y > height - 8;
+    point.classList.toggle("align-left", x > width / 2);
     point.style.left = x + "px";
     point.style.top = y + "px";
     point.style.setProperty("--depth-index", paper === selectedPaper ? "140" : String(Math.round(120 - depth * 4)));
   }
-  positionSandboxLabels(items, width, height);
 
-  context.strokeStyle = "#f0fbc8bc";
-  context.lineWidth = 1.5;
-  context.setLineDash([3, 5]);
-  for (const [prior, paper] of visibleRelations()) {
+  context.lineWidth = 1.25;
+  for (const [prior, paper, kind] of visibleRelations()) {
+    context.strokeStyle = kind === "method" ? "#c2d7f4b5" : "#b4a68cb0";
+    context.setLineDash(kind === "method" ? [3, 5] : [1.5, 6]);
     const [fromU, fromV] = prior.position;
     const [toU, toV] = paper.position;
     context.beginPath();
@@ -335,7 +384,7 @@ function drawTerrain() {
   context.setTransform(scale, 0, 0, scale, 0, 0);
   context.clearRect(0, 0, width, height);
   if (sandpit) {
-    sandpit.draw(width, height, AREAS.findIndex((area) => area.id === selectedArea));
+    sandpit.draw(width, height, research.areas.findIndex((area) => area.id === selectedArea));
     drawSandboxOverlay(width, height);
     return;
   }
@@ -359,6 +408,7 @@ function updateSandboxMode() {
 function setLayout(layout) {
   byId("plot-view").hidden = layout !== "plot";
   byId("list-view").hidden = layout !== "list";
+  byId("terrain-legend").hidden = layout !== "plot";
   for (const button of document.querySelectorAll("[data-layout]")) {
     button.setAttribute("aria-pressed", String(button.dataset.layout === layout));
   }
@@ -370,10 +420,11 @@ const normalize = (text) => text.normalize("NFKC").trim().toLowerCase().replace(
 function searchPapers(value) {
   const query = normalize(value);
   if (!query) return [];
-  return PAPERS.map((paper) => {
+  return research.papers.map((paper) => {
     const name = normalize(paper.name);
     const title = normalize(paper.title);
-    const exact = [name, title, paper.arxiv].includes(query) || query.includes(paper.arxiv);
+    const exact = [name, title, paper.arxiv, normalize(paper.doi || "")].includes(query)
+      || (paper.arxiv && query.includes(paper.arxiv));
     const field = normalize(areaById.get(paper.area).label);
     const matches = name.includes(query) || title.includes(query) || field.includes(query)
       || paper.tags.some((tag) => normalize(CONCEPTS[tag].label).includes(query));
@@ -407,15 +458,18 @@ function matchIdeas(text, conditions) {
   const allTags = new Set([...requested, ...contextTags]);
   const broad = new Set(["long", "gpu", "serving"]);
 
-  return PAPERS.map((paper) => {
+  const generic = text.toLowerCase().match(/[a-z]{4,}|[\p{Script=Han}]{2,}/gu) || [];
+  return research.papers.map((paper) => {
     const overlap = paper.tags.filter((key) => requested.includes(key));
     const contextOverlap = paper.tags.filter((key) => contextTags.includes(key));
-    const direct = overlap.length > 0 && paper.signature.every((key) => allTags.has(key));
-    const related = overlap.some((key) => !broad.has(key)) || overlap.length >= 2;
-    return { paper, overlap, contextOverlap, direct, related };
+    const direct = overlap.length > 0 && paper.signature.length > 0 && paper.signature.every((key) => allTags.has(key));
+    const metadata = (paper.title + " " + paper.summary).toLowerCase();
+    const terms = research.mode === "sample" ? [] : [...new Set(generic.filter((word) => metadata.includes(word)))].slice(0, 4);
+    const related = overlap.some((key) => !broad.has(key)) || overlap.length >= 2 || terms.length >= 2;
+    return { paper, overlap, contextOverlap, direct, related, terms };
   }).filter((result) => result.direct || result.related).sort((left, right) =>
     Number(right.direct) - Number(left.direct)
-    || right.overlap.length - left.overlap.length
+    || (right.overlap.length + right.terms.length) - (left.overlap.length + left.terms.length)
     || right.contextOverlap.length - left.contextOverlap.length,
   );
 }
@@ -427,14 +481,14 @@ function renderIdeaResults(results, conditions) {
     return;
   }
   const cards = element("ul", "", "match-list");
-  for (const { paper, overlap, contextOverlap, direct } of results) {
+  for (const { paper, overlap, contextOverlap, direct, terms } of results) {
     const card = element("li", "", "match-card");
     const heading = element("h3");
     heading.append(action(paper.name, "", () => {
       showView("map");
       selectPaper(paper, true);
     }));
-    const topics = overlap.map((key) => CONCEPTS[key].label).join("、");
+    const topics = [...overlap.map((key) => CONCEPTS[key].label), ...terms].join("、");
     card.append(heading, element("p", direct ? "方法有重合" : "部分重合", "match-state"));
     card.append(element("p", "匹配内容：" + topics), element("p", paper.summary));
     if (conditions) {
@@ -498,7 +552,6 @@ byId("idea-form").addEventListener("submit", (event) => {
   renderIdeaResults(matchIdeas(input, conditions), conditions);
 });
 
-initAreas();
 sandpit = createTerrainSandbox(plot, terrainMesh, drawTerrain);
 updateSandboxMode();
 plot.addEventListener("terrainunavailable", () => {
@@ -507,6 +560,6 @@ plot.addEventListener("terrainunavailable", () => {
   renderPaperViews();
   updateSelection();
 });
-renderPaperViews();
-updateSelection();
+loadResearch(SAMPLE_RESEARCH);
+initializeDiscovery();
 new ResizeObserver(drawTerrain).observe(plot);
